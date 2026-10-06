@@ -576,7 +576,7 @@ function generateSAOverallSummary(record) {
     parts.push(SA_OVERALL_PARAGRAPHS[overall]);
   }
   const totalPlants = record.zones.reduce((s, z) => s + (parseInt(z.plants, 10) || 0), 0);
-  const totalContainers = record.zones.reduce((s, z) => s + (parseInt(z.containers, 10) || 0), 0);
+  const totalContainers = record.zones.reduce((s, z) => s + saContainerTotal(z), 0);
   if (totalPlants > 0 || totalContainers > 0) {
     const bits = [];
     if (totalPlants > 0) bits.push(`${totalPlants} plant${totalPlants === 1 ? '' : 's'}`);
@@ -596,6 +596,70 @@ function generateSAOverallSummary(record) {
     parts.push(`Health and safety hazards not covered by existing RAMs were identified in: ${hazardZones.join(', ')}.`);
   }
   return parts.join(' ');
+}
+
+const SA_DISPLAY_TYPES = [
+  'Floor Standing', 'End of Desktop Troughs', 'Cabinet Troughs', 'Joinery Troughs',
+  'Living Wall', 'Living Pictures', 'Pots', 'Other',
+];
+
+function newSAContainerRow(type) {
+  return { id: `cr-${Date.now()}-${Math.random().toString(36).slice(2)}`, type: type || SA_DISPLAY_TYPES[0], qty: '', customType: '' };
+}
+
+// Display types not yet used by another row (so a type can't be picked twice).
+// "Other" stays available on every row because each can carry its own label.
+function saAvailableDisplayTypes(rows, currentRowId) {
+  const used = new Set((rows || []).filter((r) => r.id !== currentRowId && r.type !== 'Other').map((r) => r.type));
+  return SA_DISPLAY_TYPES.filter((t) => !used.has(t));
+}
+
+function saNextDisplayType(rows) {
+  return saAvailableDisplayTypes(rows, null)[0] || 'Other';
+}
+
+// Container entries for a zone as { qty, label }. Rows win once any exist;
+// until then the older single "containers" figure is kept as the total.
+function saContainerEntries(zone) {
+  const rows = zone?.containerRows || [];
+  return rows
+    .filter((r) => parseInt(r.qty, 10) > 0)
+    .map((r) => ({
+      qty: parseInt(r.qty, 10),
+      label: r.type === 'Other' ? ((r.customType || '').trim() || 'Other') : r.type,
+    }));
+}
+
+function saContainerTotal(zone) {
+  if ((zone?.containerRows || []).length > 0) {
+    return saContainerEntries(zone).reduce((s, e) => s + e.qty, 0);
+  }
+  return parseInt(zone?.containers, 10) || 0;
+}
+
+// Per-zone list, one line per row (ungrouped).
+function saZoneContainerBullets(zone) {
+  return saContainerEntries(zone).map((e) => `${e.qty} × ${e.label}`);
+}
+
+// Site-wide list, grouped and summed by display type across every zone.
+function saAllContainerBullets(zones) {
+  const groups = new Map();
+  let anyRows = false;
+  zones.forEach((z) => {
+    if ((z.containerRows || []).length > 0) {
+      anyRows = true;
+      saContainerEntries(z).forEach((e) => {
+        groups.set(e.label, (groups.get(e.label) || 0) + e.qty);
+      });
+    } else {
+      // Older single-number count with no breakdown — keep it in the total.
+      const legacy = parseInt(z.containers, 10) || 0;
+      if (legacy > 0) groups.set('Type not recorded', (groups.get('Type not recorded') || 0) + legacy);
+    }
+  });
+  if (!anyRows) return [];
+  return [...groups.entries()].map(([label, qty]) => `${qty} × ${label}`);
 }
 
 function newSAReplacementRow() {
@@ -679,6 +743,7 @@ function newSAZone(name) {
     rating: null,
     plants: '',
     containers: '',
+    containerRows: [],
     pests: null,
     pestPhotos: [],
     replacementRows: [],
@@ -2703,6 +2768,26 @@ async function exportSAPdf(record, options = {}) {
     drawWrappedText(record.overallNotes, siteInfo.site || '');
   }
 
+  const containerBullets = saAllContainerBullets(zones);
+  if (containerBullets.length > 0) {
+    y += 6;
+    doc.setFont(undefined, 'bold'); doc.setFontSize(12); doc.setTextColor(20, 20, 20);
+    if (y > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); }
+    doc.text('Containers', margin, y); y += 7;
+    doc.setFont(undefined, 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
+    doc.text('The site includes the following displays:', margin, y); y += 6;
+    drawBulletedList(containerBullets, siteInfo.site || '');
+
+    const totalContainers = zones.reduce((s, z) => s + saContainerTotal(z), 0);
+    y += 3;
+    if (y > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); }
+    doc.setDrawColor(220, 220, 220); doc.line(margin, y, pageW - margin, y); y += 6;
+    doc.setFont(undefined, 'bold'); doc.setFontSize(10.5); doc.setTextColor(20, 20, 20);
+    doc.text('Total containers', margin, y);
+    doc.text(String(totalContainers), pageW - margin, y, { align: 'right' });
+    y += 7;
+  }
+
   const replacementBullets = saAllReplacementBullets(zones);
   if (replacementBullets.length > 0) {
     y += 6;
@@ -2754,13 +2839,21 @@ async function exportSAPdf(record, options = {}) {
     y += 10;
     doc.setFontSize(10);
     const zoneReplacementBullets = saZoneReplacementBullets(zone);
-    if (zone.notes || zone.summary || zoneReplacementBullets.length > 0) {
-      if (zone.summary || zoneReplacementBullets.length > 0) {
+    const zoneContainerBullets = saZoneContainerBullets(zone);
+    if (zone.notes || zone.summary || zoneReplacementBullets.length > 0 || zoneContainerBullets.length > 0) {
+      if (zone.summary || zoneReplacementBullets.length > 0 || zoneContainerBullets.length > 0) {
         doc.setFont(undefined, 'bold'); doc.setFontSize(11); doc.setTextColor(20, 20, 20);
         doc.text('Summary', margin, y); y += 6;
         doc.setFont(undefined, 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
         if (zone.summary) {
           drawWrappedText(zone.summary, siteInfo.site || '');
+          y += 4;
+        }
+        if (zoneContainerBullets.length > 0) {
+          if (y > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); }
+          doc.setFont(undefined, 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
+          doc.text('The zone includes the following displays:', margin, y); y += 6;
+          drawBulletedList(zoneContainerBullets, siteInfo.site || '');
           y += 4;
         }
         if (zoneReplacementBullets.length > 0) {
@@ -2830,12 +2923,12 @@ function generateSASummary(zone) {
   }
 
   const plants = parseInt(zone.plants, 10);
-  const containers = parseInt(zone.containers, 10);
-  if (!isNaN(plants) && !isNaN(containers) && plants > 0 && containers > 0) {
+  const containers = saContainerTotal(zone);
+  if (!isNaN(plants) && plants > 0 && containers > 0) {
     parts.push(`This zone contains ${plants} plant${plants === 1 ? '' : 's'} across ${containers} container${containers === 1 ? '' : 's'}.`);
   } else if (!isNaN(plants) && plants > 0) {
     parts.push(`This zone contains ${plants} plant${plants === 1 ? '' : 's'}.`);
-  } else if (!isNaN(containers) && containers > 0) {
+  } else if (containers > 0) {
     parts.push(`This zone contains ${containers} container${containers === 1 ? '' : 's'}.`);
   }
 
@@ -3257,33 +3350,97 @@ function SAFlow({ record, onChange, onClose }) {
               <button onClick={() => toggleSection('containers')} className="w-full flex items-center justify-between px-4 py-3 text-left">
                 <span className="text-sm font-medium text-slate-800">Number of containers</span>
                 <span className="flex items-center gap-2">
-                  {currentZone.containers && <span className="text-xs font-semibold text-blue-700">{currentZone.containers}</span>}
+                  {saContainerTotal(currentZone) > 0 && <span className="text-xs font-semibold text-blue-700">{saContainerTotal(currentZone)} total</span>}
                   {expandedSection === 'containers' ? <ChevronDown size={16} className="text-slate-400" /> : <ChevronRight size={16} className="text-slate-400" />}
                 </span>
               </button>
-              {expandedSection === 'containers' && (
-                <div className="border-t border-slate-100 px-4 py-3">
-                  <div className="flex items-center gap-2">
+              {expandedSection === 'containers' && (() => {
+                const rows = currentZone.containerRows || [];
+                const legacyTotal = parseInt(currentZone.containers, 10) || 0;
+                const setRows = (next) => updateZoneField(currentZoneIdx, 'containerRows', next);
+                const patchRow = (idx, patch) => setRows(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+                const bump = (idx, d) => patchRow(idx, { qty: String(Math.max(0, (parseInt(rows[idx].qty, 10) || 0) + d)) });
+                return (
+                  <div className="border-t border-slate-100 px-4 py-3 space-y-2">
+                    {rows.length === 0 && legacyTotal > 0 && (
+                      <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                        Existing total: <b>{legacyTotal}</b>. Tap Add to break this down by display type. Once you add a row, the rows replace this figure.
+                      </p>
+                    )}
+                    {rows.map((row, idx) => (
+                      <div key={row.id} className="border border-slate-200 rounded-lg p-2.5">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs text-slate-400">Row {idx + 1}</span>
+                          {!readOnly && (
+                            <button
+                              onClick={() => setRows(rows.filter((_, i) => i !== idx))}
+                              aria-label="Remove row"
+                              className="w-6 h-6 flex items-center justify-center rounded-md border border-slate-200 text-slate-400 hover:text-red-500 flex-shrink-0"
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={row.type}
+                            onChange={(e) => patchRow(idx, { type: e.target.value, customType: '' })}
+                            disabled={readOnly}
+                            className="flex-1 min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          >
+                            {saAvailableDisplayTypes(rows, row.id).map((t) => <option key={t} value={t}>{t}</option>)}
+                          </select>
+                          {!readOnly && (
+                            <button onClick={() => bump(idx, -1)} aria-label="Decrease"
+                              className="w-8 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 flex-shrink-0">
+                              <Minus size={15} />
+                            </button>
+                          )}
+                          <input
+                            key={`cq-${row.id}-${row.qty}`}
+                            type="number" min="0" placeholder="0"
+                            defaultValue={row.qty || ''}
+                            onFocus={(e) => e.target.select()}
+                            onBlur={(e) => patchRow(idx, { qty: e.target.value })}
+                            readOnly={readOnly}
+                            className="w-12 flex-shrink-0 text-sm text-center border border-slate-200 rounded-lg px-1 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          />
+                          {!readOnly && (
+                            <button onClick={() => bump(idx, 1)} aria-label="Increase"
+                              className="w-8 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 flex-shrink-0">
+                              <Plus size={15} />
+                            </button>
+                          )}
+                        </div>
+                        {row.type === 'Other' && (
+                          <input
+                            key={`cc-${row.id}-${row.customType}`}
+                            type="text" placeholder="Specify display type"
+                            defaultValue={row.customType || ''}
+                            onBlur={(e) => patchRow(idx, { customType: e.target.value })}
+                            readOnly={readOnly}
+                            className="w-full mt-1.5 text-sm border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                          />
+                        )}
+                      </div>
+                    ))}
                     {!readOnly && (
-                      <button onClick={() => updateZoneField(currentZoneIdx, 'containers', String(Math.max(0, (parseInt(currentZone.containers, 10) || 0) - 1)))}
-                        className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 flex-shrink-0">
-                        <Minus size={16} />
+                      <button
+                        onClick={() => setRows([...rows, newSAContainerRow(saNextDisplayType(rows))])}
+                        className="w-full py-2 border border-dashed border-slate-300 rounded-lg text-xs text-slate-500 flex items-center justify-center gap-1.5 hover:bg-slate-50"
+                      >
+                        <Plus size={13} /> Add
                       </button>
                     )}
-                    <input key={`co-${currentZoneIdx}-${currentZone.containers}`} type="number" min="0"
-                      defaultValue={currentZone.containers || ''} onFocus={(e) => e.target.select()}
-                      onBlur={(e) => updateZoneField(currentZoneIdx, 'containers', e.target.value)}
-                      readOnly={readOnly} placeholder="0"
-                      className="flex-1 text-sm text-center border border-slate-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400" />
-                    {!readOnly && (
-                      <button onClick={() => updateZoneField(currentZoneIdx, 'containers', String((parseInt(currentZone.containers, 10) || 0) + 1))}
-                        className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 flex-shrink-0">
-                        <Plus size={16} />
-                      </button>
+                    {rows.length > 0 && (
+                      <div className="flex items-center justify-between px-1 pt-2 border-t border-slate-100">
+                        <span className="text-xs text-slate-500">Total</span>
+                        <span className="text-sm font-semibold text-blue-700">{saContainerTotal(currentZone)}</span>
+                      </div>
                     )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Pests */}
@@ -3663,7 +3820,7 @@ function SAFlow({ record, onChange, onClose }) {
               <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-2">Site totals</p>
               {(() => {
                 const totalPlants = record.zones.reduce((s, z) => s + (parseInt(z.plants, 10) || 0), 0);
-                const totalContainers = record.zones.reduce((s, z) => s + (parseInt(z.containers, 10) || 0), 0);
+                const totalContainers = record.zones.reduce((s, z) => s + saContainerTotal(z), 0);
                 const totalReplacements = record.zones.reduce((s, z) => s + saReplacementTotal(z), 0);
                 const zonesWithPests = record.zones.filter((z) => z.pests === 'Yes').map((z) => z.name);
                 const zonesWithHazards = record.zones.filter((z) => z.hazards === 'Yes').map((z) => z.name);
@@ -3728,7 +3885,7 @@ function SAFlow({ record, onChange, onClose }) {
                   <div>
                     <p className="text-sm font-medium text-slate-800">{z.name}</p>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      {[z.plants && `${z.plants} plants`, z.containers && `${z.containers} containers`,
+                      {[z.plants && `${z.plants} plants`, saContainerTotal(z) > 0 && `${saContainerTotal(z)} containers`,
                         saReplacementTotal(z) > 0 && `${saReplacementTotal(z)} replacements`,
                         ((z.zonePhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length) > 0 &&
                           `${(z.zonePhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length} photos`
@@ -4228,6 +4385,7 @@ export default function HortiCheckApp() {
         zones: (r.zones || []).map((z) => ({
           plants: '',
           containers: '',
+          containerRows: [],
           pests: null,
           pestPhotos: [],
           replacementRows: [],
