@@ -4,7 +4,7 @@ import {
   Plus, ArrowLeft, MapPin, Trash2, Camera, Flag, Pencil, ChevronDown,
   ChevronRight, Download, RefreshCw, Save, X, Calendar as CalendarIcon,
   List as ListIcon, Clock, CheckCircle2, PlayCircle, Image as ImageIcon,
-  Minus, ThumbsUp, Search, Sparkles, Sun, Droplets, Thermometer, Info
+  Minus, ThumbsUp, Search, Sparkles, Sun, Droplets, Thermometer, Info, Eye
 } from 'lucide-react';
 import { loadRecords, saveRecords } from './storage';
 
@@ -1301,7 +1301,7 @@ const PDF_COLORS = {
 };
 
 async function exportQAPdf(record, options = {}) {
-  const { includeRatings = true } = options;
+  const { includeRatings = true, returnFile = false } = options;
   const jsPDF = await loadJsPDF();
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageW = 210;
@@ -1595,7 +1595,9 @@ async function exportQAPdf(record, options = {}) {
     drawPhotoGallery('Good practice examples', goodPracticeEntries);
   });
 
-  doc.save(`HortiCheck_${(siteInfo.site || 'report').replace(/\s+/g, '_')}.pdf`);
+  const qaFileName = `HortiCheck_${(siteInfo.site || 'report').replace(/\s+/g, '_')}.pdf`;
+  if (returnFile) return new File([doc.output('blob')], qaFileName, { type: 'application/pdf' });
+  doc.save(qaFileName);
 }
 
 /* ---------------------------------------------------------------
@@ -1975,12 +1977,13 @@ function QAFlow({ record, onChange, onClose }) {
   const [addingZone, setAddingZone] = useState(false);
   const [pendingZoneName, setPendingZoneName] = useState('');
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+  const [previewFile, setPreviewFile] = useState(null);
 
   useEffect(() => {
     loadJsPDF().catch(() => {});
   }, []);
 
-  const readOnly = record.status === 'completed';
+  const readOnly = false; // records are never locked
 
   const update = (patch) => {
     if (readOnly) return;
@@ -2117,7 +2120,7 @@ function QAFlow({ record, onChange, onClose }) {
   const handleExport = async () => {
     setExporting(true);
     try {
-      await exportQAPdf(record, { includeRatings });
+      setPreviewFile(await exportQAPdf(record, { includeRatings, returnFile: true }));
     } catch (e) {
       alert('Could not generate the PDF. Please try again.');
     } finally {
@@ -2550,11 +2553,8 @@ function QAFlow({ record, onChange, onClose }) {
             <span></span>
           </div>
 
-          {record.status === 'completed' && (
-            <div className="bg-green-50 border border-green-200 rounded-xl p-3 flex items-center gap-2 text-sm text-green-700">
-              <CheckCircle2 size={16} />
-              This assessment was submitted on {formatDateUK(record.siteInfo.date)} and can no longer be edited.
-            </div>
+          {record.lastEmailed && (
+            <p className="text-xs text-slate-400 text-center">Last emailed {formatDateTimeUK(record.lastEmailed)}</p>
           )}
 
           {addingZone && <NewZoneInline />}
@@ -2614,16 +2614,14 @@ function QAFlow({ record, onChange, onClose }) {
               disabled={exporting}
               className="flex-1 py-2.5 rounded-lg border border-slate-200 text-sm text-slate-600 bg-white flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
-              <Download size={14} /> {exporting ? 'Generating...' : 'Export PDF'}
+              <Eye size={14} /> {exporting ? 'Preparing...' : 'Preview PDF'}
             </button>
-            {record.status !== 'completed' && (
-              <button
-                onClick={() => setShowSubmitConfirm(true)}
-                className="flex-1 py-2.5 rounded-lg bg-teal-600 text-white text-sm font-medium"
-              >
-                Submit
-              </button>
-            )}
+            <button
+              onClick={() => setShowSubmitConfirm(true)}
+              className="flex-1 py-2.5 rounded-lg bg-teal-600 text-white text-sm font-medium"
+            >
+              Submit
+            </button>
           </div>
 
           <button
@@ -2643,33 +2641,16 @@ function QAFlow({ record, onChange, onClose }) {
             </span>
           </button>
 
+          {previewFile && <PdfPreviewModal file={previewFile} accent="#0d9488" onClose={() => setPreviewFile(null)} />}
           {showSubmitConfirm && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-              <div className="bg-white rounded-xl max-w-sm w-full p-4">
-                <h3 className="text-base font-medium text-slate-800 mb-2">Submit assessment?</h3>
-                <p className="text-sm text-slate-500 mb-4">
-                  Once submitted, this QA will be marked as completed and can no longer be edited. The QA date will be set to today's date.
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setShowSubmitConfirm(false)}
-                    className="flex-1 py-2.5 rounded-lg border border-slate-200 text-sm text-slate-600 bg-white"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    onClick={() => {
-                      const todayIso = new Date().toISOString().slice(0, 10);
-                      update({ status: 'completed', siteInfo: { ...record.siteInfo, date: todayIso } });
-                      setShowSubmitConfirm(false);
-                    }}
-                    className="flex-1 py-2.5 rounded-lg bg-teal-600 text-white text-sm font-medium"
-                  >
-                    Submit
-                  </button>
-                </div>
-              </div>
-            </div>
+            <SubmitEmailModal
+              record={record} kind="qa" includeRatings={includeRatings} accent="#0d9488"
+              onClose={() => setShowSubmitConfirm(false)}
+              onDone={() => {
+                onChange({ ...record, status: 'completed', lastEmailed: new Date().toISOString() });
+                setShowSubmitConfirm(false);
+              }}
+            />
           )}
         </div>
 
@@ -2693,7 +2674,7 @@ function QAFlow({ record, onChange, onClose }) {
 const SA_ACCENT = [30, 64, 175]; // blue #1E40AF
 
 async function exportSAPdf(record, options = {}) {
-  const { includeRatings = true } = options;
+  const { includeRatings = true, returnFile = false } = options;
   const jsPDF = await loadJsPDF();
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const pageW = 210;
@@ -2907,7 +2888,56 @@ async function exportSAPdf(record, options = {}) {
       y += rowMaxH + 10;
     });
   });
-  doc.save(`HortiCheck_SA_${(siteInfo.site || 'report').replace(/\s+/g, '_')}.pdf`);
+  const saFileName = `HortiCheck_SA_${(siteInfo.site || 'report').replace(/\s+/g, '_')}.pdf`;
+  if (returnFile) return new File([doc.output('blob')], saFileName, { type: 'application/pdf' });
+  doc.save(saFileName);
+}
+
+/* ---------------------------------------------------------------
+   Email report (Submit) — shared by QA and SA
+--------------------------------------------------------------- */
+
+function formatDateTimeUK(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function buildReportEmail(record, kind, includeRatings) {
+  const file = kind === 'sa'
+    ? await exportSAPdf(record, { includeRatings, returnFile: true })
+    : await exportQAPdf(record, { includeRatings, returnFile: true });
+  const site = record.siteInfo.site || 'Untitled site';
+  const label = kind === 'sa' ? 'site audit' : 'QA';
+  const shortLabel = kind === 'sa' ? 'SA' : 'QA';
+  const d = record.siteInfo.date ? formatDateUK(record.siteInfo.date) : '';
+  const subject = `HortiCheck ${shortLabel} report – ${site}`;
+  const body = `Please find attached the ${label} report for ${site}${d ? ` (${d})` : ''}.`;
+  return { file, subject, body };
+}
+
+// Returns 'shared' | 'cancelled' | 'needs-tap' | 'fallback'
+async function deliverReportEmail({ file, subject, body }) {
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+      await navigator.share({ files: [file], title: subject, text: body });
+      return 'shared';
+    }
+  } catch (e) {
+    if (e && e.name === 'AbortError') return 'cancelled';
+    if (e && e.name === 'NotAllowedError') return 'needs-tap';
+  }
+  // Fallback: download the PDF and open a prefilled email (mailto cannot attach files)
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url; a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  setTimeout(() => {
+    window.location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body + '\n\n(Please attach the downloaded PDF: ' + file.name + ')')}`;
+  }, 400);
+  return 'fallback';
 }
 
 /* ---------------------------------------------------------------
@@ -3120,10 +3150,11 @@ function SAFlow({ record, onChange, onClose }) {
   const [addingZone, setAddingZone] = useState(false);
   const [pendingZoneName, setPendingZoneName] = useState('');
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+  const [previewFile, setPreviewFile] = useState(null);
   const [expandedSection, setExpandedSection] = useState(null);
   const toggleSection = (key) => setExpandedSection((prev) => prev === key ? null : key);
 
-  const readOnly = record.status === 'completed';
+  const readOnly = false; // records are never locked
   const currentZone = record.zones[currentZoneIdx];
   const ACCENT = '#1E40AF';
 
@@ -3169,7 +3200,7 @@ function SAFlow({ record, onChange, onClose }) {
 
   const handleExport = async () => {
     setExporting(true);
-    try { await exportSAPdf(record, { includeRatings }); }
+    try { setPreviewFile(await exportSAPdf(record, { includeRatings, returnFile: true })); }
     catch (e) { alert('Could not generate the PDF. Please try again.'); }
     finally { setExporting(false); }
   };
@@ -3774,10 +3805,8 @@ function SAFlow({ record, onChange, onClose }) {
         <>
           <TopBar title="Report overview" />
           <div className="p-4 space-y-3">
-            {readOnly && (
-              <div className="flex items-center gap-2 bg-green-50 text-green-700 rounded-xl px-3 py-2.5 text-xs font-medium">
-                <CheckCircle2 size={14} /> Submitted — read only
-              </div>
+            {record.lastEmailed && (
+              <p className="text-xs text-slate-400 text-center">Last emailed {formatDateTimeUK(record.lastEmailed)}</p>
             )}
             <div className="bg-white border border-slate-200 rounded-xl p-3 text-sm">
               <p className="font-semibold text-slate-800">{record.siteInfo.site || 'Untitled site'}</p>
@@ -3907,15 +3936,13 @@ function SAFlow({ record, onChange, onClose }) {
             </button>
             <button onClick={handleExport} disabled={exporting}
               className="w-full py-2.5 rounded-lg border border-slate-200 text-sm text-slate-600 bg-white flex items-center justify-center gap-1.5 disabled:opacity-50">
-              <Download size={14} /> {exporting ? 'Generating...' : 'Export PDF'}
+              <Eye size={14} /> {exporting ? 'Preparing...' : 'Preview PDF'}
             </button>
-            {!readOnly && (
-              <button onClick={() => setShowSubmitConfirm(true)}
-                style={{ background: ACCENT }}
-                className="w-full py-2.5 rounded-lg text-white text-sm font-medium">
-                Submit
-              </button>
-            )}
+            <button onClick={() => setShowSubmitConfirm(true)}
+              style={{ background: ACCENT }}
+              className="w-full py-2.5 rounded-lg text-white text-sm font-medium">
+              Submit
+            </button>
             <button
               onClick={() => exportRecordToFile(record)}
               className="w-full py-2 rounded-lg text-xs text-slate-400 flex items-center justify-center gap-1.5"
@@ -3926,23 +3953,171 @@ function SAFlow({ record, onChange, onClose }) {
         </>
       )}
 
+      {previewFile && <PdfPreviewModal file={previewFile} accent={ACCENT} onClose={() => setPreviewFile(null)} />}
       {showSubmitConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl p-5 w-full max-w-sm shadow-xl">
-            <p className="text-base font-semibold text-slate-800 mb-2">Submit audit?</p>
-            <p className="text-sm text-slate-500 mb-5">Once submitted, this audit will be locked and can no longer be edited.</p>
-            <div className="flex gap-3">
-              <button onClick={() => setShowSubmitConfirm(false)} className="flex-1 py-2.5 rounded-lg border border-slate-200 text-sm text-slate-600">Cancel</button>
-              <button
-                onClick={() => { update({ status: 'completed' }); setShowSubmitConfirm(false); setScreen('report'); }}
-                style={{ background: ACCENT }}
-                className="flex-1 py-2.5 rounded-lg text-white text-sm font-medium">
-                Submit
-              </button>
-            </div>
-          </div>
-        </div>
+        <SubmitEmailModal
+          record={record} kind="sa" includeRatings={includeRatings} accent={ACCENT}
+          onClose={() => setShowSubmitConfirm(false)}
+          onDone={() => {
+            onChange({ ...record, status: 'completed', lastEmailed: new Date().toISOString() });
+            setShowSubmitConfirm(false);
+          }}
+        />
       )}
+    </div>
+  );
+}
+
+
+function SubmitEmailModal({ record, kind, includeRatings, accent, onClose, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);
+  const [error, setError] = useState('');
+  const noun = kind === 'sa' ? 'audit' : 'assessment';
+
+  const finish = (result) => {
+    if (result === 'cancelled') { onClose(); return; }
+    onDone(result);
+  };
+
+  const start = async () => {
+    setBusy(true); setError('');
+    try {
+      const email = await buildReportEmail(record, kind, includeRatings);
+      const result = await deliverReportEmail(email);
+      if (result === 'needs-tap') { setPending(email); setBusy(false); return; }
+      finish(result);
+    } catch (e) {
+      setError('Could not prepare the PDF. Please try again.');
+      setBusy(false);
+    }
+  };
+
+  const shareNow = async () => {
+    try {
+      await navigator.share({ files: [pending.file], title: pending.subject, text: pending.body });
+      finish('shared');
+    } catch (e) {
+      if (e && e.name === 'AbortError') { onClose(); return; }
+      setError('Sharing failed. Please try again.');
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+      <div className="bg-white rounded-2xl p-5 w-full max-w-sm shadow-xl">
+        <p className="text-base font-semibold text-slate-800 mb-2">Email this report?</p>
+        <p className="text-sm text-slate-500 mb-1">
+          A PDF of this {noun} ({(record.siteInfo.site || 'report')}) will be created and your email app opened so you can choose a recipient.
+        </p>
+        <p className="text-xs text-slate-400 mb-4">
+          {includeRatings ? 'Ratings are included.' : 'Ratings are not included.'} The record will be marked Completed but stays editable.
+        </p>
+        {error && <p className="text-xs text-red-600 mb-3">{error}</p>}
+        <div className="flex gap-3">
+          <button onClick={onClose} className="flex-1 py-2.5 rounded-lg border border-slate-200 text-sm text-slate-600">Cancel</button>
+          {pending ? (
+            <button onClick={shareNow} style={{ background: accent }} className="flex-1 py-2.5 rounded-lg text-white text-sm font-medium">Open email</button>
+          ) : (
+            <button onClick={start} disabled={busy} style={{ background: accent }} className="flex-1 py-2.5 rounded-lg text-white text-sm font-medium disabled:opacity-60">
+              {busy ? 'Preparing...' : 'Email report'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+let pdfJsPromise = null;
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (pdfJsPromise) return pdfJsPromise;
+  pdfJsPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    sc.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      resolve(window.pdfjsLib);
+    };
+    sc.onerror = () => { pdfJsPromise = null; reject(new Error('pdf.js failed to load')); };
+    document.head.appendChild(sc);
+  });
+  return pdfJsPromise;
+}
+
+function PdfPreviewModal({ file, accent, onClose }) {
+  const containerRef = useRef(null);
+  const [status, setStatus] = useState('loading');
+  const [pageCount, setPageCount] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const pdfjs = await loadPdfJs();
+        const data = new Uint8Array(await file.arrayBuffer());
+        const pdf = await pdfjs.getDocument({ data }).promise;
+        if (cancelled) return;
+        setPageCount(pdf.numPages);
+        const host = containerRef.current;
+        if (!host) return;
+        host.innerHTML = '';
+        const width = Math.min(host.clientWidth - 16, 900);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i);
+          if (cancelled) return;
+          const base = page.getViewport({ scale: 1 });
+          const viewport = page.getViewport({ scale: (width / base.width) * dpr });
+          const canvas = document.createElement('canvas');
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          canvas.style.width = width + 'px';
+          canvas.style.height = (viewport.height / dpr) + 'px';
+          canvas.style.background = '#fff';
+          canvas.style.margin = '0 auto 8px';
+          canvas.style.display = 'block';
+          canvas.style.boxShadow = '0 0 0 1px rgba(0,0,0,0.08)';
+          host.appendChild(canvas);
+          await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+          if (i === 1) setStatus('ready');
+        }
+      } catch (e) {
+        if (!cancelled) setStatus('error');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [file]);
+
+  const download = () => {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url; a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-100">
+      <div className="px-4 py-3 flex items-center justify-between bg-white border-b border-slate-200">
+        <button onClick={onClose} className="text-sm text-slate-600 flex items-center gap-1"><X size={16} /> Close</button>
+        <span className="text-sm font-medium text-slate-800">Preview</span>
+        <span className="text-xs text-slate-400 min-w-[40px] text-right">{pageCount ? `${pageCount} pg` : ''}</span>
+      </div>
+      <div className="flex-1 overflow-y-auto p-2">
+        {status === 'loading' && <p className="text-sm text-slate-500 text-center mt-10">Preparing preview...</p>}
+        {status === 'error' && (
+          <p className="text-sm text-slate-500 text-center mt-10 px-6">Couldn't display the preview. You can still download the PDF.</p>
+        )}
+        <div ref={containerRef} />
+      </div>
+      <div className="p-3 bg-white border-t border-slate-200">
+        <button onClick={download} style={{ background: accent }} className="w-full py-2.5 rounded-lg text-white text-sm font-medium flex items-center justify-center gap-1.5">
+          <Download size={14} /> Download
+        </button>
+      </div>
     </div>
   );
 }
