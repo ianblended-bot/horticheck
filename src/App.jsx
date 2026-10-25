@@ -599,8 +599,8 @@ function generateSAOverallSummary(record) {
 }
 
 const SA_DISPLAY_TYPES = [
-  'Floor Standing', 'End of Desktop Troughs', 'Cabinet Troughs', 'Joinery Troughs',
-  'Living Wall', 'Living Pictures', 'Pots', 'Other',
+  'Floor Standing', 'Floor Standing Troughs', 'End of Desktop Troughs', 'Cabinet Troughs',
+  'Shelf Troughs', 'Joinery Troughs', 'Living Wall', 'Living Pictures', 'Pots', 'Hanging Pots', 'Other',
 ];
 
 function newSAContainerRow(type) {
@@ -620,18 +620,32 @@ function saNextDisplayType(rows) {
 
 // Container entries for a zone as { qty, label }. Rows win once any exist;
 // until then the older single "containers" figure is kept as the total.
+function saContainerPhotoEntries(zone) {
+  return (zone?.containerPhotos || [])
+    .filter((p) => parseInt(p.quantity, 10) > 0)
+    .map((p) => {
+      const t = p.displayType || SA_DISPLAY_TYPES[0];
+      return { qty: parseInt(p.quantity, 10), label: t === 'Other' ? ((p.customType || '').trim() || 'Other') : t };
+    });
+}
+
+// Manual rows plus any container photos that have a quantity entered.
 function saContainerEntries(zone) {
-  const rows = zone?.containerRows || [];
-  return rows
+  const rows = (zone?.containerRows || [])
     .filter((r) => parseInt(r.qty, 10) > 0)
     .map((r) => ({
       qty: parseInt(r.qty, 10),
       label: r.type === 'Other' ? ((r.customType || '').trim() || 'Other') : r.type,
     }));
+  return [...rows, ...saContainerPhotoEntries(zone)];
+}
+
+function saHasContainerBreakdown(zone) {
+  return (zone?.containerRows || []).length > 0 || saContainerPhotoEntries(zone).length > 0;
 }
 
 function saContainerTotal(zone) {
-  if ((zone?.containerRows || []).length > 0) {
+  if (saHasContainerBreakdown(zone)) {
     return saContainerEntries(zone).reduce((s, e) => s + e.qty, 0);
   }
   return parseInt(zone?.containers, 10) || 0;
@@ -647,7 +661,7 @@ function saAllContainerBullets(zones) {
   const groups = new Map();
   let anyRows = false;
   zones.forEach((z) => {
-    if ((z.containerRows || []).length > 0) {
+    if (saHasContainerBreakdown(z)) {
       anyRows = true;
       saContainerEntries(z).forEach((e) => {
         groups.set(e.label, (groups.get(e.label) || 0) + e.qty);
@@ -744,6 +758,7 @@ function newSAZone(name) {
     plants: '',
     containers: '',
     containerRows: [],
+    containerPhotos: [],
     pests: null,
     pestPhotos: [],
     replacementRows: [],
@@ -2853,6 +2868,7 @@ async function exportSAPdf(record, options = {}) {
       }
     }
     [{ label: 'Zone photos', photos: zone.zonePhotos || [] },
+     { label: 'Container photos', photos: zone.containerPhotos || [] },
      { label: 'Pest photos', photos: zone.pestPhotos || [] },
      { label: 'Replacement photos', photos: zone.replacementPhotos || [] },
      { label: 'H&S photos', photos: zone.hazardPhotos || [] },
@@ -2875,6 +2891,14 @@ async function exportSAPdf(record, options = {}) {
           const detail = photo.species
             ? `${photo.quantity} × ${photo.species}${potSize ? ` (${potSize})` : ''}`
             : `${photo.quantity}${potSize ? ` × ${potSize}` : ''}`;
+          doc.setFontSize(8); doc.setTextColor(60, 60, 60); doc.setFont(undefined, 'bold');
+          doc.text(detail, x, labelY);
+          labelY += 4;
+        }
+        if (label === 'Container photos') {
+          const t = photo.displayType || SA_DISPLAY_TYPES[0];
+          const tLabel = t === 'Other' ? (photo.customType || 'Other') : t;
+          const detail = parseInt(photo.quantity, 10) > 0 ? `${photo.quantity} × ${tLabel}` : tLabel;
           doc.setFontSize(8); doc.setTextColor(60, 60, 60); doc.setFont(undefined, 'bold');
           doc.text(detail, x, labelY);
           labelY += 4;
@@ -3054,7 +3078,7 @@ function SpeciesAutocomplete({ value, onChange, readOnly }) {
   );
 }
 
-function SAPhotoRow({ photos, onAdd, onAnnotate, onRemove, onCaptionChange, onFieldChange, showReplacementFields, readOnly }) {
+function SAPhotoRow({ photos, onAdd, onAnnotate, onRemove, onCaptionChange, onFieldChange, showReplacementFields, showContainerFields, readOnly }) {
   const cameraRef = useRef(null);
   const galleryRef = useRef(null);
   return (
@@ -3117,6 +3141,41 @@ function SAPhotoRow({ photos, onAdd, onAnnotate, onRemove, onCaptionChange, onFi
                 )}
               </>
             )}
+            {showContainerFields && (
+              <>
+                <div className="flex gap-1.5">
+                  <select
+                    value={photo.displayType || SA_DISPLAY_TYPES[0]}
+                    onChange={(e) => onFieldChange(photo.id, { displayType: e.target.value, customType: '' })}
+                    disabled={readOnly}
+                    className="flex-1 min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                  >
+                    {SA_DISPLAY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                  <input
+                    key={`cqty-${photo.id}-${photo.quantity}`}
+                    type="number" min="0"
+                    defaultValue={photo.quantity || ''}
+                    onFocus={(e) => e.target.select()}
+                    onBlur={(e) => onFieldChange(photo.id, { quantity: e.target.value })}
+                    readOnly={readOnly}
+                    placeholder="Qty"
+                    className="w-16 flex-shrink-0 text-sm text-center border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                  />
+                </div>
+                {photo.displayType === 'Other' && (
+                  <input
+                    key={`cct-${photo.id}-${photo.customType}`}
+                    type="text"
+                    defaultValue={photo.customType || ''}
+                    onBlur={(e) => onFieldChange(photo.id, { customType: e.target.value })}
+                    readOnly={readOnly}
+                    placeholder="Specify display type"
+                    className="w-full text-sm border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                  />
+                )}
+              </>
+            )}
             <CaptionInput value={photo.caption || ''} onChange={(val) => onCaptionChange(photo.id, val)} readOnly={readOnly} />
           </div>
         </div>
@@ -3172,6 +3231,7 @@ function SAFlow({ record, onChange, onClose }) {
           id: `p-${Date.now()}-${Math.random().toString(36).slice(2)}`,
           src, width, height, annotatedSrc: null, caption: '',
           species: '', potSize: '9cm', customSize: '', quantity: '',
+          displayType: SA_DISPLAY_TYPES[0], customType: '',
         });
       } catch (e) {}
     }
@@ -3388,12 +3448,13 @@ function SAFlow({ record, onChange, onClose }) {
               {expandedSection === 'containers' && (() => {
                 const rows = currentZone.containerRows || [];
                 const legacyTotal = parseInt(currentZone.containers, 10) || 0;
+                const cPhotos = currentZone.containerPhotos || [];
                 const setRows = (next) => updateZoneField(currentZoneIdx, 'containerRows', next);
                 const patchRow = (idx, patch) => setRows(rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
                 const bump = (idx, d) => patchRow(idx, { qty: String(Math.max(0, (parseInt(rows[idx].qty, 10) || 0) + d)) });
                 return (
                   <div className="border-t border-slate-100 px-4 py-3 space-y-2">
-                    {rows.length === 0 && legacyTotal > 0 && (
+                    {!saHasContainerBreakdown(currentZone) && legacyTotal > 0 && (
                       <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                         Existing total: <b>{legacyTotal}</b>. Tap Add to break this down by display type. Once you add a row, the rows replace this figure.
                       </p>
@@ -3463,12 +3524,23 @@ function SAFlow({ record, onChange, onClose }) {
                         <Plus size={13} /> Add
                       </button>
                     )}
-                    {rows.length > 0 && (
+                    {saHasContainerBreakdown(currentZone) && (
                       <div className="flex items-center justify-between px-1 pt-2 border-t border-slate-100">
                         <span className="text-xs text-slate-500">Total</span>
                         <span className="text-sm font-semibold text-blue-700">{saContainerTotal(currentZone)}</span>
                       </div>
                     )}
+                    <div className="pt-2 border-t border-slate-100">
+                      <p className="text-xs font-medium text-slate-600 flex items-center gap-1"><Camera size={12} /> Container photos{cPhotos.length > 0 ? ` (${cPhotos.length})` : ''}</p>
+                      <SAPhotoRow photos={cPhotos}
+                        onAdd={(files) => addPhoto(currentZoneIdx, 'containerPhotos', files)}
+                        onAnnotate={(photo) => setAnnotating({ zoneIdx: currentZoneIdx, field: 'containerPhotos', photo })}
+                        onRemove={(id) => removePhoto(currentZoneIdx, 'containerPhotos', id)}
+                        onCaptionChange={(id, cap) => setCaption(currentZoneIdx, 'containerPhotos', id, cap)}
+                        onFieldChange={(id, patch) => setPhotoField(currentZoneIdx, 'containerPhotos', id, patch)}
+                        showContainerFields
+                        readOnly={readOnly} />
+                    </div>
                   </div>
                 );
               })()}
@@ -3916,8 +3988,8 @@ function SAFlow({ record, onChange, onClose }) {
                     <p className="text-xs text-slate-400 mt-0.5">
                       {[z.plants && `${z.plants} plants`, saContainerTotal(z) > 0 && `${saContainerTotal(z)} containers`,
                         saReplacementTotal(z) > 0 && `${saReplacementTotal(z)} replacements`,
-                        ((z.zonePhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length) > 0 &&
-                          `${(z.zonePhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length} photos`
+                        ((z.zonePhotos || []).length + (z.containerPhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length) > 0 &&
+                          `${(z.zonePhotos || []).length + (z.containerPhotos || []).length + (z.pestPhotos || []).length + (z.replacementPhotos || []).length + (z.notePhotos || []).length + (z.hazardPhotos || []).length} photos`
                       ].filter(Boolean).join(' · ') || 'No data yet'}
                     </p>
                   </div>
@@ -4561,6 +4633,7 @@ export default function HortiCheckApp() {
           plants: '',
           containers: '',
           containerRows: [],
+          containerPhotos: [],
           pests: null,
           pestPhotos: [],
           replacementRows: [],
@@ -4574,6 +4647,7 @@ export default function HortiCheckApp() {
           summary: '',
           rating: null,
           ...z,
+          containerPhotos: (z.containerPhotos || []).map(migratePhoto),
           pestPhotos: (z.pestPhotos || []).map(migratePhoto),
           replacementPhotos: (z.replacementPhotos || []).map(migratePhoto),
           hazardPhotos: (z.hazardPhotos || []).map(migratePhoto),
