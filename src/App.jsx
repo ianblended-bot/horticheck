@@ -194,6 +194,7 @@ function newZone(name) {
   return {
     id: `zone-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     name,
+    rating: null,
     categories,
     replacements: { count: 0, notes: '', photos: [] },
     summary: '',
@@ -203,14 +204,11 @@ function newZone(name) {
 function generateSummary(zone) {
   if (!zone.categories) return '';
   const parts = [];
+  if (zone.rating && SA_RATING_PARAGRAPHS[zone.rating]) parts.push(SA_RATING_PARAGRAPHS[zone.rating]);
   CATEGORIES.forEach((c) => {
     const entry = zone.categories[c.id];
-    if (entry && entry.rating) {
-      let text = entry.feedback || c.paragraphs[entry.rating];
-      if (entry.notes && entry.notes.trim()) {
-        text += ` ${entry.notes.trim()}`;
-      }
-      parts.push(text);
+    if (entry && entry.notes && entry.notes.trim()) {
+      parts.push(`${c.label}: ${entry.notes.trim()}`);
     }
   });
   if (zone.replacements && zone.replacements.count > 0) {
@@ -229,82 +227,56 @@ function generateSummary(zone) {
     parts.push(text);
   }
   if (parts.length === 0) {
-    return 'No categories have been assessed in this zone yet.';
+    return 'This zone has not been rated yet.';
   }
   return parts.join('\n\n');
 }
 
-function ratingCounts(zone) {
-  const counts = { Excellent: 0, Good: 0, Fair: 0, 'Below standard': 0 };
-  if (!zone.categories) return counts;
-  CATEGORIES.forEach((c) => {
-    const entry = zone.categories[c.id];
-    if (entry && entry.rating) counts[entry.rating] += 1;
-  });
-  return counts;
-}
-
+// Counts of zones at each of the five ratings.
 function totalRatingCounts(zones) {
-  const totals = { Excellent: 0, Good: 0, Fair: 0, 'Below standard': 0 };
-  zones.forEach((z) => {
-    const c = ratingCounts(z);
-    RATINGS.forEach((r) => { totals[r] += c[r]; });
-  });
+  const totals = {};
+  SA_RATINGS.forEach((r) => { totals[r] = 0; });
+  zones.forEach((z) => { if (z.rating && totals[z.rating] !== undefined) totals[z.rating] += 1; });
   return totals;
 }
 
-const OVERALL_DESC = {
-  Excellent: 'an excellent standard overall, with plants, displays and maintenance well presented across the site',
-  Good: 'a good standard overall, with only minor points noted across the site',
-  Fair: 'a fair standard overall, with a number of areas across the site that would benefit from attention',
-  'Below standard': 'below the expected standard overall, with significant attention required across multiple areas of the site',
-};
+// Zones rated Fair or worse — used for the dashboard "issues" figure.
+function zonesNeedingAttention(zones) {
+  return zones.filter((z) => ['Fair', 'Needs work', 'Below standard'].includes(z.rating)).length;
+}
 
 function generateOverallSummary(zones, siteName) {
   if (zones.length === 0) return 'No zones have been added yet.';
-  let assessed = 0;
-  const totals = { Excellent: 0, Good: 0, Fair: 0, 'Below standard': 0 };
-  const below = [];
-  const fair = [];
+  const overall = saOverallRating(zones);
   const hazardZones = [];
   let totalReplacements = 0;
   const replacementZones = [];
+  const priority = [];
+  const monitor = [];
   zones.forEach((z) => {
-    CATEGORIES.forEach((c) => {
-      const e = z.categories[c.id];
-      if (!e.rating) return;
-      totals[e.rating]++;
-      assessed++;
-      if (e.rating === 'Below standard') below.push(`${z.name} (${c.label})`);
-      if (e.rating === 'Fair') fair.push(`${z.name} (${c.label})`);
-    });
-    const hazardEntry = z.categories[HAZARD_CATEGORY.id];
+    if (z.rating === 'Below standard' || z.rating === 'Needs work') priority.push(`${z.name} (${z.rating.toLowerCase()})`);
+    else if (z.rating === 'Fair') monitor.push(z.name);
+    const hazardEntry = z.categories && z.categories[HAZARD_CATEGORY.id];
     if (hazardEntry && hazardEntry.rating === 'Yes') hazardZones.push(z.name);
     if (z.replacements && z.replacements.count > 0) {
       totalReplacements += z.replacements.count;
       replacementZones.push(`${z.name} (${z.replacements.count})`);
     }
   });
-  if (assessed === 0 && totalReplacements === 0 && hazardZones.length === 0) return `No categories have been assessed yet across the ${zones.length} zone${zones.length === 1 ? '' : 's'} covered.`;
-
-  let dominant = 'Good';
-  let max = -1;
-  RATINGS.forEach((r) => { if (totals[r] > max) { max = totals[r]; dominant = r; } });
-
+  if (!overall && totalReplacements === 0 && hazardZones.length === 0) {
+    return `None of the ${zones.length} zone${zones.length === 1 ? '' : 's'} have been rated yet.`;
+  }
   const siteLabel = siteName ? ` at ${siteName}` : '';
-  let text = `This assessment covered ${zones.length} zone${zones.length === 1 ? '' : 's'}${siteLabel}. Overall, conditions were assessed as ${OVERALL_DESC[dominant]}.`;
-
+  let text = `This assessment covered ${zones.length} zone${zones.length === 1 ? '' : 's'}${siteLabel}.`;
+  if (overall) text += ` ${SA_OVERALL_PARAGRAPHS[overall]}`;
   if (hazardZones.length > 0) {
     text += ` Hazards not covered by the existing RAMs were identified in: ${hazardZones.join(', ')}.`;
   }
-  if (below.length > 0) {
-    text += ` The following require priority attention: ${below.join(', ')}.`;
+  if (priority.length > 0) {
+    text += ` The following zones require priority attention: ${priority.join(', ')}.`;
   }
-  if (fair.length > 0) {
-    text += ` Additional areas noted as fair and worth monitoring: ${fair.join(', ')}.`;
-  }
-  if (below.length === 0 && fair.length === 0 && totalReplacements === 0 && hazardZones.length === 0) {
-    text += ' No significant issues were identified across the site.';
+  if (monitor.length > 0) {
+    text += ` Zones rated fair and worth monitoring: ${monitor.join(', ')}.`;
   }
   if (totalReplacements > 0) {
     text += ` A total of ${totalReplacements} plant${totalReplacements === 1 ? '' : 's'} ${totalReplacements === 1 ? 'has' : 'have'} been identified as requiring replacement: ${replacementZones.join(', ')}.`;
@@ -322,25 +294,20 @@ const ACTION_PHRASES = {
   display: 'Prune overgrown growth and tidy the display, including top dressing and gaps',
 };
 
-// Builds a starting list of bulleted action points based on Fair / Below
-// standard ratings (prioritising "Below standard") and replacement counts.
-// Returns an array of plain-text strings.
+// Builds a starting list of bulleted action points from zone ratings,
+// hazards and replacement counts. Returns an array of plain-text strings.
 function generateActionPoints(zones) {
   const hazards = [];
   const below = [];
+  const needs = [];
   const fair = [];
   const replacements = [];
 
   zones.forEach((z) => {
-    CATEGORIES.forEach((c) => {
-      const e = z.categories[c.id];
-      if (e.rating === 'Below standard') {
-        below.push(`${z.name}: ${ACTION_PHRASES[c.id]}`);
-      } else if (e.rating === 'Fair') {
-        fair.push(`${z.name}: ${ACTION_PHRASES[c.id]}`);
-      }
-    });
-    const hazardEntry = z.categories[HAZARD_CATEGORY.id];
+    if (z.rating === 'Below standard') below.push(`${z.name}: Prompt remedial action required to bring the zone up to standard`);
+    else if (z.rating === 'Needs work') needs.push(`${z.name}: Targeted maintenance required to restore presentation and plant health`);
+    else if (z.rating === 'Fair') fair.push(`${z.name}: Additional maintenance recommended`);
+    const hazardEntry = z.categories && z.categories[HAZARD_CATEGORY.id];
     if (hazardEntry && hazardEntry.rating === 'Yes') {
       const detail = hazardEntry.notes && hazardEntry.notes.trim() ? `: ${hazardEntry.notes.trim()}` : '';
       hazards.push(`${z.name}: Hazard not covered by RAMs identified${detail}`);
@@ -351,17 +318,11 @@ function generateActionPoints(zones) {
     }
   });
 
-  // Hazards first (highest priority), then below standard, then replacements, then fair.
-  return [...hazards, ...below, ...replacements, ...fair];
+  return [...hazards, ...below, ...needs, ...replacements, ...fair];
 }
 
-function zoneProgress(zone) {
-  if (!zone.categories) return 0;
-  let done = 0;
-  CATEGORIES.forEach((c) => {
-    if (zone.categories[c.id] && zone.categories[c.id].rating) done += 1;
-  });
-  return done;
+function zoneRated(zone) {
+  return !!zone.rating;
 }
 
 // Reads an image file and re-encodes it via canvas as a JPEG data URL,
@@ -986,13 +947,9 @@ function CategoryCard({ category, entry, expanded, onToggle, onRate, onFeedbackC
               <Camera size={13} /> {entry.photos.length}
             </span>
           )}
-          {entry.rating ? (
+          {category.type === 'yesno' && entry.rating && (
             <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${RATING_STYLES[entry.rating]}`}>
               {entry.rating}
-            </span>
-          ) : (
-            <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-slate-50 text-slate-400 border-slate-200">
-              Pending
             </span>
           )}
           {expanded ? <ChevronDown size={16} className="text-slate-400" /> : <ChevronRight size={16} className="text-slate-400" />}
@@ -1021,24 +978,9 @@ function CategoryCard({ category, entry, expanded, onToggle, onRate, onFeedbackC
                 ))}
               </div>
             </>
-          ) : (
-            <div className="grid grid-cols-2 gap-2">
-              {RATINGS.map((r) => (
-                <button
-                  key={r}
-                  onClick={() => onRate(r)}
-                  disabled={readOnly}
-                  className={`text-sm py-2 rounded-lg border transition-colors ${
-                    entry.rating === r ? RATING_PILL_ACTIVE[r] : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                  } ${readOnly ? 'opacity-60 cursor-default' : ''}`}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-          )}
+          ) : null}
 
-          {entry.rating && (category.type !== 'yesno' || entry.rating === 'Yes') && (
+          {category.type === 'yesno' && entry.rating === 'Yes' && (
             <div>
               <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-1">
                 Auto-generated feedback
@@ -1309,6 +1251,7 @@ const PDF_COLORS = {
   Excellent: [22, 163, 74],
   Good: [37, 99, 235],
   Fair: [217, 119, 6],
+  'Needs work': [234, 88, 12],
   'Below standard': [220, 38, 38],
   'Not assessed': [148, 163, 184],
   Yes: [100, 116, 139],
@@ -1403,6 +1346,7 @@ async function exportQAPdf(record, options = {}) {
     ['QA date', formatDateUK(siteInfo.date)],
     ['Inspector', siteInfo.inspector || '-'],
     ['Zones assessed', String(zones.length)],
+    ...(includeRatings && saOverallRating(zones) ? [['Overall condition', saOverallRating(zones)]] : []),
   ];
   rows.forEach(([label, value]) => {
     doc.setFont(undefined, 'bold');
@@ -1471,17 +1415,15 @@ async function exportQAPdf(record, options = {}) {
 
     if (includeRatings) {
       doc.setFontSize(10);
-      CATEGORIES.forEach((c) => {
-        const entry = zone.categories[c.id];
+      if (zone.rating) {
         doc.setFont(undefined, 'normal');
         doc.setTextColor(60, 60, 60);
-        doc.text(c.label, margin, y);
-        const rating = entry.rating || 'Not assessed';
-        doc.setTextColor(...PDF_COLORS[rating]);
+        doc.text('Overall zone condition', margin, y);
+        doc.setTextColor(...PDF_COLORS[zone.rating]);
         doc.setFont(undefined, 'bold');
-        doc.text(rating, pageW - margin, y, { align: 'right' });
+        doc.text(zone.rating, pageW - margin, y, { align: 'right' });
         y += 6;
-      });
+      }
 
       if (zone.replacements && zone.replacements.count > 0) {
         doc.setFont(undefined, 'normal');
@@ -1833,7 +1775,7 @@ function Dashboard({ records, onNewQA, onNewSA, onOpenPlantID, onOpenRecord, onO
               {recentSorted.filter((r) => r.status !== 'scheduled').map((r) => {
                 const mod = MODULES[r.module];
                 const Icon = mod.icon;
-                const issues = r.zones.reduce((acc, z) => acc + ratingCounts(z)['Below standard'] + ratingCounts(z).Fair, 0);
+                const issues = zonesNeedingAttention(r.zones);
                 return (
                   <div
                     key={r.id}
@@ -2230,7 +2172,7 @@ function QAFlow({ record, onChange, onClose }) {
           <button
             disabled={record.zones.length === 0}
             onClick={() => {
-              const firstIncomplete = record.zones.findIndex((z) => zoneProgress(z) < CATEGORIES.length);
+              const firstIncomplete = record.zones.findIndex((z) => !zoneRated(z));
               setCurrentZoneIdx(firstIncomplete === -1 ? 0 : firstIncomplete);
               setScreen('assess');
               if (record.status === 'scheduled') update({ status: 'in_progress' });
@@ -2257,7 +2199,7 @@ function QAFlow({ record, onChange, onClose }) {
             <div className="flex gap-1.5 items-center mb-2">
               <div className="flex gap-1.5 overflow-x-auto pb-1 flex-1">
                 {record.zones.map((z, idx) => {
-                  const done = zoneProgress(z) === CATEGORIES.length;
+                  const done = zoneRated(z);
                   const active = idx === currentZoneIdx;
                   return (
                     <button
@@ -2295,12 +2237,7 @@ function QAFlow({ record, onChange, onClose }) {
               </button>
             </div>
 
-            <div className="h-1 bg-slate-100 rounded-full overflow-hidden mb-3">
-              <div
-                className="h-1 bg-teal-500"
-                style={{ width: `${(zoneProgress(currentZone) / CATEGORIES.length) * 100}%` }}
-              />
-            </div>
+            <div className="mb-2" />
           </div>
 
           <div className="px-4 space-y-2">
@@ -2355,6 +2292,27 @@ function QAFlow({ record, onChange, onClose }) {
             />
           </div>
 
+          <div className="px-4 pt-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-3">
+              <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-2">Overall zone condition</p>
+              <div className="grid grid-cols-3 gap-2">
+                {SA_RATINGS.map((r) => (
+                  <button key={r} disabled={readOnly}
+                    onClick={() => {
+                      updateZone(currentZoneIdx, (z) => ({ ...z, rating: z.rating === r ? null : r }));
+                      if (record.status === 'scheduled') update({ status: 'in_progress' });
+                    }}
+                    className={`py-2 rounded-lg text-xs font-medium border transition-colors ${
+                      currentZone.rating === r ? SA_RATING_ACTIVE[r] : 'border-slate-200 text-slate-600 bg-white'
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="px-4 pt-4 flex gap-2">
             <button
               onClick={() => { regenerateSummary(currentZoneIdx); setScreen('summary'); }}
@@ -2393,19 +2351,19 @@ function QAFlow({ record, onChange, onClose }) {
 
           {addingZone && <NewZoneInline />}
 
-          <div className="grid grid-cols-4 gap-2">
-            {RATINGS.map((r) => (
-              <div key={r} className={`rounded-lg border text-center py-2 ${RATING_STYLES[r]}`}>
-                <div className="text-lg font-medium">{ratingCounts(currentZone)[r]}</div>
-                <div className="text-[10px] mt-0.5">{r}</div>
-              </div>
-            ))}
+          <div className="flex items-center gap-2">
+            {currentZone.rating ? (
+              <span className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${SA_RATING_ACTIVE[currentZone.rating]}`}>{currentZone.rating}</span>
+            ) : (
+              <span className="text-sm text-slate-400">Zone not rated yet</span>
+            )}
+            <span className="text-xs text-slate-400">{currentZone.name}</span>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-3">
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-medium text-slate-400 uppercase tracking-wide">
-                Narrative — auto-generated from ratings
+                Narrative — auto-generated from the zone rating and notes
               </p>
               {!readOnly && (
                 <button
@@ -2455,11 +2413,11 @@ function QAFlow({ record, onChange, onClose }) {
             <span></span>
           </div>
 
-          <div className="grid grid-cols-4 gap-2">
-            {RATINGS.map((r) => (
-              <div key={r} className={`rounded-lg border text-center py-2 ${RATING_STYLES[r]}`}>
+          <div className="grid grid-cols-5 gap-1.5">
+            {SA_RATINGS.map((r) => (
+              <div key={r} className={`rounded-lg border text-center py-2 ${SA_RATING_STYLES[r]}`}>
                 <div className="text-lg font-medium">{totalRatingCounts(record.zones)[r]}</div>
-                <div className="text-[10px] mt-0.5">{r}</div>
+                <div className="text-[9px] mt-0.5 leading-tight">{r}</div>
               </div>
             ))}
           </div>
@@ -2583,6 +2541,24 @@ function QAFlow({ record, onChange, onClose }) {
             <p className="text-xs text-slate-500">Inspector: {record.siteInfo.inspector || '-'}</p>
           </div>
 
+          {(() => {
+            const overall = saOverallRating(record.zones);
+            const ratedCount = record.zones.filter((z) => z.rating).length;
+            return (
+              <div className="bg-white border border-slate-200 rounded-xl p-3">
+                <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-2">Overall site condition</p>
+                {overall ? (
+                  <div className="flex items-center gap-3">
+                    <span className={`px-3 py-1.5 rounded-lg text-sm font-semibold border ${SA_RATING_ACTIVE[overall]}`}>{overall}</span>
+                    <span className="text-xs text-slate-400">{ratedCount} of {record.zones.length} zone{record.zones.length === 1 ? '' : 's'} rated</span>
+                  </div>
+                ) : (
+                  <p className="text-sm text-slate-400">No zones rated yet</p>
+                )}
+              </div>
+            );
+          })()}
+
           <button
             onClick={() => {
               const patch = {};
@@ -2600,7 +2576,6 @@ function QAFlow({ record, onChange, onClose }) {
 
           <div className="space-y-2">
             {record.zones.map((z, idx) => {
-              const counts = ratingCounts(z);
               return (
                 <button
                   key={z.id}
@@ -2609,15 +2584,12 @@ function QAFlow({ record, onChange, onClose }) {
                 >
                   <div>
                     <p className="text-sm font-medium text-slate-800">{z.name}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">{zoneProgress(z)} of {CATEGORIES.length} categories assessed</p>
                   </div>
-                  <div className="flex gap-1">
-                    {RATINGS.map((r) => counts[r] > 0 && (
-                      <span key={r} className={`text-[10px] px-1.5 py-0.5 rounded-full border ${RATING_STYLES[r]}`}>
-                        {counts[r]}
-                      </span>
-                    ))}
-                  </div>
+                  {z.rating ? (
+                    <span className={`text-[11px] px-2 py-0.5 rounded-full border ${SA_RATING_STYLES[z.rating]}`}>{z.rating}</span>
+                  ) : (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full border bg-slate-50 text-slate-400 border-slate-200">Not rated</span>
+                  )}
                 </button>
               );
             })}
@@ -4661,6 +4633,7 @@ export default function HortiCheckApp() {
     return {
       ...base,
       zones: (r.zones || []).map((z) => {
+        const zoneRating = z.rating || null;
         const migratedCategories = Object.fromEntries(
           Object.entries(z.categories || {}).map(([key, entry]) => [
             key,
@@ -4674,6 +4647,7 @@ export default function HortiCheckApp() {
         });
         return {
           ...z,
+          rating: zoneRating,
           categories: migratedCategories,
           replacements: z.replacements
             ? { ...z.replacements, photos: (z.replacements.photos || []).map(migratePhoto) }
@@ -4713,8 +4687,7 @@ export default function HortiCheckApp() {
           },
         });
         const z = newZone('Reception');
-        z.categories.plantHealth = { rating: 'Good', feedback: CATEGORIES[0].paragraphs.Good, notes: '', photos: [] };
-        z.categories.containers = { rating: 'Excellent', feedback: CATEGORIES[1].paragraphs.Excellent, notes: '', photos: [] };
+        z.rating = 'Good';
         sample.zones = [z];
         setRecords([sample]);
       }
