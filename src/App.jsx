@@ -196,9 +196,45 @@ function newZone(name) {
     name,
     rating: null,
     categories,
-    replacements: { count: 0, notes: '', photos: [] },
+    replacements: { count: 0, notes: '', rows: [], photos: [] },
     summary: '',
   };
+}
+
+// QA replacements: manual rows + photo lines. Older records only have a
+// single count, which is used until rows or photo lines are added.
+function qaReplacementEntries(zone) {
+  const r = zone?.replacements || {};
+  const rows = (r.rows || [])
+    .filter((row) => parseInt(row.qty, 10) > 0)
+    .map((row) => ({
+      qty: parseInt(row.qty, 10),
+      potSize: row.potSize === 'Other' ? (row.customSize || 'Other') : row.potSize,
+      species: (row.species || '').trim(),
+    }));
+  return [...rows, ...photoReplacementEntries(r.photos)];
+}
+
+function qaReplacementTotal(zone) {
+  const entries = qaReplacementEntries(zone);
+  if (entries.length > 0) return entries.reduce((s, e) => s + e.qty, 0);
+  return parseInt(zone?.replacements?.count, 10) || 0;
+}
+
+function qaReplacementBullets(zone) {
+  return qaReplacementEntries(zone).map(replacementLineLabel);
+}
+
+function qaAllReplacementBullets(zones) {
+  const groups = new Map();
+  zones.forEach((z) => {
+    qaReplacementEntries(z).forEach((e) => {
+      const key = `${e.species}|||${e.potSize}`;
+      const ex = groups.get(key);
+      if (ex) ex.qty += e.qty; else groups.set(key, { ...e });
+    });
+  });
+  return [...groups.values()].map(replacementLineLabel);
 }
 
 function generateSummary(zone) {
@@ -211,12 +247,16 @@ function generateSummary(zone) {
       parts.push(`${c.label}: ${entry.notes.trim()}`);
     }
   });
-  if (zone.replacements && zone.replacements.count > 0) {
-    let text = `${zone.replacements.count} plant${zone.replacements.count === 1 ? '' : 's'} ${zone.replacements.count === 1 ? 'has' : 'have'} been identified as requiring replacement in this zone.`;
-    if (zone.replacements.notes && zone.replacements.notes.trim()) {
-      text += ` ${zone.replacements.notes.trim()}`;
+  const repTotal = qaReplacementTotal(zone);
+  if (repTotal > 0) {
+    // With a species/size breakdown the plants are listed as bullets, so the
+    // sentence is only used for older count-only records.
+    if (qaReplacementEntries(zone).length === 0) {
+      parts.push(`${repTotal} plant${repTotal === 1 ? '' : 's'} ${repTotal === 1 ? 'has' : 'have'} been identified as requiring replacement in this zone.`);
     }
-    parts.push(text);
+    if (zone.replacements.notes && zone.replacements.notes.trim()) {
+      parts.push(zone.replacements.notes.trim());
+    }
   }
   const hazardEntry = zone.categories[HAZARD_CATEGORY.id];
   if (hazardEntry && hazardEntry.rating) {
@@ -258,9 +298,10 @@ function generateOverallSummary(zones, siteName) {
     else if (z.rating === 'Fair') monitor.push(z.name);
     const hazardEntry = z.categories && z.categories[HAZARD_CATEGORY.id];
     if (hazardEntry && hazardEntry.rating === 'Yes') hazardZones.push(z.name);
-    if (z.replacements && z.replacements.count > 0) {
-      totalReplacements += z.replacements.count;
-      replacementZones.push(`${z.name} (${z.replacements.count})`);
+    const repN = qaReplacementTotal(z);
+    if (repN > 0) {
+      totalReplacements += repN;
+      replacementZones.push(`${z.name} (${repN})`);
     }
   });
   if (!overall && totalReplacements === 0 && hazardZones.length === 0) {
@@ -312,9 +353,10 @@ function generateActionPoints(zones) {
       const detail = hazardEntry.notes && hazardEntry.notes.trim() ? `: ${hazardEntry.notes.trim()}` : '';
       hazards.push(`${z.name}: Hazard not covered by RAMs identified${detail}`);
     }
-    if (z.replacements && z.replacements.count > 0) {
-      const n = z.replacements.count;
-      replacements.push(`${z.name}: replace ${n} plant${n === 1 ? '' : 's'}${z.replacements.notes ? ` (${z.replacements.notes.trim()})` : ''}`);
+    const n = qaReplacementTotal(z);
+    if (n > 0) {
+      const detail = qaReplacementBullets(z);
+      replacements.push(`${z.name}: replace ${n} plant${n === 1 ? '' : 's'}${detail.length ? ` (${detail.join(', ')})` : (z.replacements.notes ? ` (${z.replacements.notes.trim()})` : '')}`);
     }
   });
 
@@ -637,6 +679,47 @@ function saAllContainerBullets(zones) {
   return [...groups.entries()].map(([label, qty]) => `${qty} × ${label}`);
 }
 
+function newQAReplacementRow() {
+  return { id: `qr-${Date.now()}-${Math.random().toString(36).slice(2)}`, qty: '', potSize: '9cm', customSize: '', species: '' };
+}
+
+function newReplacementLine() {
+  return { id: `rl-${Date.now()}-${Math.random().toString(36).slice(2)}`, species: '', potSize: '9cm', customSize: '', quantity: '' };
+}
+
+// A photo's replacement lines. New photos carry a `lines` array; older SA
+// photos with a single species/size/quantity are read as one line.
+function photoReplacementLines(photo) {
+  if (Array.isArray(photo.lines)) return photo.lines;
+  if ((photo.species && photo.species.trim()) || parseInt(photo.quantity, 10) > 0) {
+    return [{ id: `legacy-${photo.id}`, species: photo.species || '', potSize: photo.potSize || '9cm', customSize: photo.customSize || '', quantity: photo.quantity || '' }];
+  }
+  return [];
+}
+
+function photoReplacementEntries(photos) {
+  const out = [];
+  (photos || []).forEach((p) => {
+    photoReplacementLines(p).forEach((l) => {
+      if (parseInt(l.quantity, 10) > 0) {
+        out.push({
+          qty: parseInt(l.quantity, 10),
+          potSize: l.potSize ? (l.potSize === 'Other' ? (l.customSize || 'Other') : l.potSize) : '',
+          species: (l.species || '').trim(),
+        });
+      }
+    });
+  });
+  return out;
+}
+
+function replacementLineLabel(e) {
+  if (e.species && e.potSize) return `${e.qty} × ${e.species} (${e.potSize})`;
+  if (e.species) return `${e.qty} × ${e.species}`;
+  if (e.potSize) return `${e.qty} × ${e.potSize}`;
+  return `${e.qty}`;
+}
+
 function newSAReplacementRow() {
   return { id: `rr-${Date.now()}-${Math.random().toString(36).slice(2)}`, qty: '', potSize: '9cm', customSize: '', species: '', notes: '' };
 }
@@ -651,14 +734,7 @@ function saReplacementEntries(zone) {
       potSize: r.potSize === 'Other' ? (r.customSize || 'Other') : r.potSize,
       species: (r.species || '').trim(),
     }));
-  const photoEntries = (zone?.replacementPhotos || [])
-    .filter((p) => parseInt(p.quantity, 10) > 0)
-    .map((p) => ({
-      qty: parseInt(p.quantity, 10),
-      potSize: p.potSize ? (p.potSize === 'Other' ? (p.customSize || 'Other') : p.potSize) : '',
-      species: (p.species || '').trim(),
-    }));
-  return [...rows, ...photoEntries];
+  return [...rows, ...photoReplacementEntries(zone?.replacementPhotos)];
 }
 
 function saReplacementTotal(zone) {
@@ -1086,9 +1162,14 @@ function CategoryCard({ category, entry, expanded, onToggle, onRate, onFeedbackC
    Replacements card
 --------------------------------------------------------------- */
 
-function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onNotesChange, onAddPhotos, onAnnotate, onSetFlag, onRemovePhoto, onCaptionChange, readOnly }) {
+function ReplacementsCard({ replacements, expanded, onToggle, onRowsChange, onNotesChange, onAddPhotos, onAnnotate, onSetFlag, onRemovePhoto, onCaptionChange, onPhotoFieldChange, readOnly }) {
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const rows = replacements.rows || [];
+  const total = qaReplacementTotal({ replacements });
+  const hasBreakdown = qaReplacementEntries({ replacements }).length > 0;
+  const legacyCount = parseInt(replacements.count, 10) || 0;
+  const setRow = (i, patch) => onRowsChange(rows.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   return (
     <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
       <button
@@ -1105,9 +1186,9 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
               <Camera size={13} /> {replacements.photos.length}
             </span>
           )}
-          {replacements.count > 0 ? (
+          {total > 0 ? (
             <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-red-50 text-red-700 border-red-300">
-              {replacements.count} required
+              {total} required
             </span>
           ) : (
             <span className="text-xs font-medium px-2.5 py-0.5 rounded-full border bg-slate-50 text-slate-400 border-slate-200">
@@ -1120,40 +1201,73 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
 
       {expanded && (
         <div className="border-t border-slate-100 px-4 py-3 space-y-3">
-          <div>
-            <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mb-1">
-              Number of replacements required
-            </p>
-            <div className="flex items-center gap-2">
-              {!readOnly && (
-                <button
-                  onClick={() => onCountChange(Math.max(0, (replacements.count || 0) - 1))}
-                  aria-label="Decrease replacements count"
-                  className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 active:bg-slate-100 flex-shrink-0"
-                >
-                  <Minus size={16} />
-                </button>
-              )}
-              <input
-                key={replacements.count}
-                type="number"
-                min="0"
-                defaultValue={replacements.count}
-                onFocus={(e) => e.target.select()}
-                onBlur={(e) => onCountChange(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                readOnly={readOnly}
-                className="flex-1 text-sm text-center text-slate-700 border border-slate-200 rounded-lg p-2.5 focus:outline-none focus:ring-1 focus:ring-teal-400"
-              />
-              {!readOnly && (
-                <button
-                  onClick={() => onCountChange((replacements.count || 0) + 1)}
-                  aria-label="Increase replacements count"
-                  className="w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 active:bg-slate-100 flex-shrink-0"
-                >
-                  <Plus size={16} />
-                </button>
-              )}
-            </div>
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-slate-400 uppercase tracking-wide">Replacement rows</p>
+            {rows.map((row, i) => (
+              <div key={row.id} className="border border-slate-200 rounded-lg p-2.5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs text-slate-400">Row {i + 1}</span>
+                  {!readOnly && (
+                    <button
+                      onClick={() => onRowsChange(rows.filter((_, idx) => idx !== i))}
+                      aria-label="Remove row"
+                      className="w-6 h-6 flex items-center justify-center rounded-md border border-slate-200 text-slate-400 hover:text-red-500 flex-shrink-0"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <SpeciesAutocomplete value={row.species || ''} onChange={(val) => setRow(i, { species: val })} readOnly={readOnly} />
+                  <div className="flex gap-1.5">
+                    <select
+                      value={row.potSize}
+                      onChange={(e) => setRow(i, { potSize: e.target.value, customSize: '' })}
+                      disabled={readOnly}
+                      className="flex-1 min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-teal-400"
+                    >
+                      {SA_POT_SIZES.map((sz) => <option key={sz}>{sz}</option>)}
+                    </select>
+                    <input
+                      key={`qty-${row.id}`}
+                      type="number" min="0" placeholder="Qty"
+                      defaultValue={row.qty || ''}
+                      onFocus={(e) => e.target.select()}
+                      onBlur={(e) => setRow(i, { qty: e.target.value })}
+                      readOnly={readOnly}
+                      className="w-16 flex-shrink-0 text-sm border border-slate-200 rounded-lg px-2 py-2 text-center focus:outline-none focus:ring-1 focus:ring-teal-400"
+                    />
+                  </div>
+                  {row.potSize === 'Other' && (
+                    <input
+                      key={`custom-${row.id}`}
+                      type="text" placeholder="Specify pot size"
+                      defaultValue={row.customSize || ''}
+                      onBlur={(e) => setRow(i, { customSize: e.target.value })}
+                      readOnly={readOnly}
+                      className="w-full text-sm border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-teal-400"
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
+            {!readOnly && (
+              <button
+                onClick={() => onRowsChange([...rows, newQAReplacementRow()])}
+                className="w-full py-2 border border-dashed border-slate-300 rounded-lg text-xs text-slate-500 flex items-center justify-center gap-1.5 hover:bg-slate-50"
+              >
+                <Plus size={13} /> Add replacement
+              </button>
+            )}
+            {hasBreakdown && (
+              <div className="flex items-center justify-between px-1 pt-1 border-t border-slate-100">
+                <span className="text-xs text-slate-500">Total</span>
+                <span className="text-sm font-semibold text-red-700">{total}</span>
+              </div>
+            )}
+            {!hasBreakdown && legacyCount > 0 && (
+              <p className="text-xs text-slate-400">Earlier count recorded: {legacyCount}. This is used until you add rows or photo plants.</p>
+            )}
           </div>
 
           <div>
@@ -1165,7 +1279,7 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
               defaultValue={replacements.notes || ''}
               onBlur={(e) => onNotesChange(e.target.value)}
               rows={2}
-              placeholder="E.g. species affected, location within zone, suggested replacements..."
+              placeholder="E.g. location within zone, suggested replacements..."
               readOnly={readOnly}
               className="w-full text-sm text-slate-700 border border-slate-200 rounded-lg p-2.5 resize-none focus:outline-none focus:ring-1 focus:ring-teal-400"
             />
@@ -1184,11 +1298,14 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
                     onRemove={() => onRemovePhoto(photo.id)}
                     readOnly={readOnly}
                   />
-                  <CaptionInput
-                    value={photo.caption || ''}
-                    onChange={(val) => onCaptionChange(photo.id, val)}
-                    readOnly={readOnly}
-                  />
+                  <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                    <ReplacementLines photo={photo} onChange={(patch) => onPhotoFieldChange(photo.id, patch)} readOnly={readOnly} />
+                    <CaptionInput
+                      value={photo.caption || ''}
+                      onChange={(val) => onCaptionChange(photo.id, val)}
+                      readOnly={readOnly}
+                    />
+                  </div>
                 </div>
               ))}
               {!readOnly && (
@@ -1214,10 +1331,7 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
                 multiple
                 capture="environment"
                 className="hidden"
-                onChange={(e) => {
-                  onAddPhotos(e.target.files);
-                  e.target.value = '';
-                }}
+                onChange={(e) => { if (e.target.files.length) onAddPhotos(e.target.files); e.target.value = ''; }}
               />
               <input
                 ref={galleryInputRef}
@@ -1225,10 +1339,7 @@ function ReplacementsCard({ replacements, expanded, onToggle, onCountChange, onN
                 accept="image/*"
                 multiple
                 className="hidden"
-                onChange={(e) => {
-                  onAddPhotos(e.target.files);
-                  e.target.value = '';
-                }}
+                onChange={(e) => { if (e.target.files.length) onAddPhotos(e.target.files); e.target.value = ''; }}
               />
             </div>
           </div>
@@ -1368,6 +1479,17 @@ async function exportQAPdf(record, options = {}) {
   const overallText = record.overallSummary || generateOverallSummary(zones, siteInfo.site);
   drawWrappedParagraphs(overallText, siteInfo.site || '');
 
+  const coverRepBullets = qaAllReplacementBullets(zones);
+  if (coverRepBullets.length > 0) {
+    y += 6;
+    if (y > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); }
+    doc.setFont(undefined, 'bold'); doc.setFontSize(12); doc.setTextColor(20, 20, 20);
+    doc.text('Plant replacements', margin, y); y += 7;
+    doc.setFont(undefined, 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
+    doc.text('The following replacements are required:', margin, y); y += 6;
+    drawBulletedList(coverRepBullets, siteInfo.site || '');
+  }
+
   const actionPoints = (record.actionPoints && record.actionPoints.length > 0)
     ? record.actionPoints
     : generateActionPoints(zones);
@@ -1425,13 +1547,13 @@ async function exportQAPdf(record, options = {}) {
         y += 6;
       }
 
-      if (zone.replacements && zone.replacements.count > 0) {
+      if (qaReplacementTotal(zone) > 0) {
         doc.setFont(undefined, 'normal');
         doc.setTextColor(60, 60, 60);
         doc.text('Replacements required', margin, y);
         doc.setTextColor(...PDF_COLORS['Below standard']);
         doc.setFont(undefined, 'bold');
-        doc.text(String(zone.replacements.count), pageW - margin, y, { align: 'right' });
+        doc.text(String(qaReplacementTotal(zone)), pageW - margin, y, { align: 'right' });
         y += 6;
       }
 
@@ -1463,6 +1585,15 @@ async function exportQAPdf(record, options = {}) {
     const summaryText = zone.summary || generateSummary(zone);
     drawWrappedParagraphs(summaryText, siteInfo.site || '');
 
+    const zoneRepBullets = qaReplacementBullets(zone);
+    if (zoneRepBullets.length > 0) {
+      y += 4;
+      if (y > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); }
+      doc.setFont(undefined, 'normal'); doc.setFontSize(10); doc.setTextColor(60, 60, 60);
+      doc.text('The following replacements are required:', margin, y); y += 6;
+      drawBulletedList(zoneRepBullets, siteInfo.site || '');
+    }
+
     const issuePhotoEntries = [];
     const goodPracticeEntries = [];
     CATEGORIES.forEach((c) => {
@@ -1472,10 +1603,12 @@ async function exportQAPdf(record, options = {}) {
         else if (p.flagType === 'good') goodPracticeEntries.push({ category: c.label, photo: p });
       });
     });
+    const replacementPhotoEntries = [];
     if (zone.replacements) {
       zone.replacements.photos.forEach((p) => {
         if (p.flagType === 'issue') issuePhotoEntries.push({ category: 'Replacements', photo: p });
         else if (p.flagType === 'good') goodPracticeEntries.push({ category: 'Replacements', photo: p });
+        else if (photoReplacementEntries([p]).length > 0) replacementPhotoEntries.push({ category: 'Replacements', photo: p });
       });
     }
     if (zone.categories[HAZARD_CATEGORY.id]) {
@@ -1529,26 +1662,37 @@ async function exportQAPdf(record, options = {}) {
         doc.setTextColor(100, 100, 100);
         doc.setFont(undefined, 'bold');
         doc.text(category, x, y + imgH + 4);
+        let textY = y + imgH + 8;
+        let extra = 0;
+        if (category === 'Replacements') {
+          doc.setTextColor(60, 60, 60);
+          photoReplacementEntries([photo]).forEach((e) => {
+            doc.text(replacementLineLabel(e), x, textY);
+            textY += 4; extra += 4;
+          });
+          doc.setTextColor(100, 100, 100);
+        }
         if (photo.caption) {
           doc.setFont(undefined, 'normal');
           const capLines = doc.splitTextToSize(photo.caption, imgW);
-          doc.text(capLines[0] || '', x, y + imgH + 8);
+          doc.text(capLines[0] || '', x, textY);
         }
 
-        rowMaxH = Math.max(rowMaxH, imgH);
+        rowMaxH = Math.max(rowMaxH, imgH + extra);
         x += imgW + 8;
       });
 
       y += rowMaxH + 16;
     };
 
-    const hasGalleryContent = issuePhotoEntries.length > 0 || goodPracticeEntries.length > 0;
+    const hasGalleryContent = issuePhotoEntries.length > 0 || goodPracticeEntries.length > 0 || replacementPhotoEntries.length > 0;
     if (hasGalleryContent) {
       doc.addPage();
       addHeaderBar(siteInfo.site || '');
     }
 
     drawPhotoGallery('Issues identified', issuePhotoEntries);
+    drawPhotoGallery('Replacement photos', replacementPhotoEntries);
     drawPhotoGallery('Good practice examples', goodPracticeEntries);
   });
 
@@ -2266,7 +2410,10 @@ function QAFlow({ record, onChange, onClose }) {
               replacements={currentZone.replacements}
               expanded={expandedCat === '_replacements'}
               onToggle={() => setExpandedCat(expandedCat === '_replacements' ? null : '_replacements')}
-              onCountChange={(count) => updateReplacements(currentZoneIdx, { count })}
+              onRowsChange={(rows) => updateReplacements(currentZoneIdx, { rows })}
+              onPhotoFieldChange={(photoId, patch) => updateReplacements(currentZoneIdx, {
+                photos: currentZone.replacements.photos.map((p) => (p.id === photoId ? { ...p, ...patch } : p)),
+              })}
               onNotesChange={(val) => updateReplacements(currentZoneIdx, { notes: val })}
               onAddPhotos={(files) => handleAddPhotos(currentZoneIdx, '_replacements', files)}
               onAnnotate={(photo) => setAnnotating({ catId: '_replacements', photo })}
@@ -2858,14 +3005,12 @@ async function exportSAPdf(record, options = {}) {
         if (y + imgH + 8 > pageH - margin) { doc.addPage(); addHeaderBar(siteInfo.site || ''); x = margin; y = 24; }
         try { doc.addImage(src, 'JPEG', x, y, imgW, imgH); } catch (e) {}
         let labelY = y + imgH + 4;
-        if (label === 'Replacement photos' && parseInt(photo.quantity, 10) > 0) {
-          const potSize = photo.potSize === 'Other' ? (photo.customSize || 'Other') : photo.potSize;
-          const detail = photo.species
-            ? `${photo.quantity} × ${photo.species}${potSize ? ` (${potSize})` : ''}`
-            : `${photo.quantity}${potSize ? ` × ${potSize}` : ''}`;
-          doc.setFontSize(8); doc.setTextColor(60, 60, 60); doc.setFont(undefined, 'bold');
-          doc.text(detail, x, labelY);
-          labelY += 4;
+        if (label === 'Replacement photos') {
+          photoReplacementEntries([photo]).forEach((e) => {
+            doc.setFontSize(8); doc.setTextColor(60, 60, 60); doc.setFont(undefined, 'bold');
+            doc.text(replacementLineLabel(e), x, labelY);
+            labelY += 4;
+          });
         }
         if (label === 'Container photos') {
           const t = photo.displayType || SA_DISPLAY_TYPES[0];
@@ -3050,6 +3195,63 @@ function SpeciesAutocomplete({ value, onChange, readOnly }) {
   );
 }
 
+function ReplacementLines({ photo, onChange, readOnly }) {
+  const lines = photoReplacementLines(photo);
+  const shown = lines.length > 0 ? lines : [{ id: `empty-${photo.id}`, species: '', potSize: '9cm', customSize: '', quantity: '' }];
+  const commit = (next) => onChange({ lines: next });
+  const setLine = (i, patch) => commit(shown.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+  return (
+    <div className="flex flex-col gap-1.5">
+      {shown.map((line, i) => (
+        <div key={line.id} className={`flex flex-col gap-1.5 ${shown.length > 1 ? 'border border-slate-200 rounded-lg p-1.5' : ''}`}>
+          <SpeciesAutocomplete value={line.species || ''} onChange={(val) => setLine(i, { species: val })} readOnly={readOnly} />
+          <div className="flex gap-1.5">
+            <select
+              value={line.potSize || '9cm'}
+              onChange={(e) => setLine(i, { potSize: e.target.value, customSize: '' })}
+              disabled={readOnly}
+              className="flex-1 min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            >
+              {SA_POT_SIZES.map((sz) => <option key={sz}>{sz}</option>)}
+            </select>
+            <input
+              key={`q-${line.id}-${line.quantity}`}
+              type="number" min="0"
+              defaultValue={line.quantity || ''}
+              onFocus={(e) => e.target.select()}
+              onBlur={(e) => setLine(i, { quantity: e.target.value })}
+              readOnly={readOnly}
+              placeholder="Qty"
+              className="w-16 flex-shrink-0 text-sm text-center border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            />
+            {!readOnly && shown.length > 1 && (
+              <button onClick={() => commit(shown.filter((_, idx) => idx !== i))} aria-label="Remove plant" className="w-8 flex-shrink-0 flex items-center justify-center rounded-lg border border-slate-200 text-slate-400">
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          {line.potSize === 'Other' && (
+            <input
+              key={`c-${line.id}-${line.customSize}`}
+              type="text"
+              defaultValue={line.customSize || ''}
+              onBlur={(e) => setLine(i, { customSize: e.target.value })}
+              readOnly={readOnly}
+              placeholder="Specify pot size"
+              className="w-full text-sm border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+            />
+          )}
+        </div>
+      ))}
+      {!readOnly && (
+        <button onClick={() => commit([...shown, newReplacementLine()])} className="text-xs text-blue-600 text-left py-0.5 flex items-center gap-1">
+          <Plus size={12} /> Add another plant
+        </button>
+      )}
+    </div>
+  );
+}
+
 function SAPhotoRow({ photos, onAdd, onAnnotate, onRemove, onCaptionChange, onFieldChange, showReplacementFields, showContainerFields, readOnly }) {
   const cameraRef = useRef(null);
   const galleryRef = useRef(null);
@@ -3074,44 +3276,7 @@ function SAPhotoRow({ photos, onAdd, onAnnotate, onRemove, onCaptionChange, onFi
           </div>
           <div className="flex-1 min-w-0 flex flex-col gap-1.5">
             {showReplacementFields && (
-              <>
-                <SpeciesAutocomplete
-                  value={photo.species || ''}
-                  onChange={(val) => onFieldChange(photo.id, { species: val })}
-                  readOnly={readOnly}
-                />
-                <div className="flex gap-1.5">
-                  <select
-                    value={photo.potSize || '9cm'}
-                    onChange={(e) => onFieldChange(photo.id, { potSize: e.target.value, customSize: '' })}
-                    disabled={readOnly}
-                    className="flex-1 min-w-0 text-sm border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
-                  >
-                    {SA_POT_SIZES.map((s) => <option key={s}>{s}</option>)}
-                  </select>
-                  <input
-                    key={`qty-${photo.id}-${photo.quantity}`}
-                    type="number" min="0"
-                    defaultValue={photo.quantity || ''}
-                    onFocus={(e) => e.target.select()}
-                    onBlur={(e) => onFieldChange(photo.id, { quantity: e.target.value })}
-                    readOnly={readOnly}
-                    placeholder="Qty"
-                    className="w-16 flex-shrink-0 text-sm text-center border border-slate-200 rounded-lg px-2 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
-                  />
-                </div>
-                {photo.potSize === 'Other' && (
-                  <input
-                    key={`cs-${photo.id}-${photo.customSize}`}
-                    type="text"
-                    defaultValue={photo.customSize || ''}
-                    onBlur={(e) => onFieldChange(photo.id, { customSize: e.target.value })}
-                    readOnly={readOnly}
-                    placeholder="Specify pot size"
-                    className="w-full text-sm border border-slate-200 rounded-lg px-2.5 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
-                  />
-                )}
-              </>
+              <ReplacementLines photo={photo} onChange={(patch) => onFieldChange(photo.id, patch)} readOnly={readOnly} />
             )}
             {showContainerFields && (
               <>
@@ -4650,8 +4815,8 @@ export default function HortiCheckApp() {
           rating: zoneRating,
           categories: migratedCategories,
           replacements: z.replacements
-            ? { ...z.replacements, photos: (z.replacements.photos || []).map(migratePhoto) }
-            : { count: 0, notes: '', photos: [] },
+            ? { ...z.replacements, rows: z.replacements.rows || [], photos: (z.replacements.photos || []).map(migratePhoto) }
+            : { count: 0, notes: '', rows: [], photos: [] },
         };
       }),
     };
